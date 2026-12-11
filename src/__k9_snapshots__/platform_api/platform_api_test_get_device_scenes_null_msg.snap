@@ -1,0 +1,31 @@
+GetDeviceScenesResponse {
+    request_id: "uuid",
+    code: 0,
+    message: "",
+    payload: GetDeviceScenesResponsePayload {
+        sku: "GeneralGroup",
+        device: "36671944",
+        capabilities: [
+            DeviceCapability {
+                kind: DynamicScene,
+                instance: "lightScene",
+                parameters: Some(
+                    Enum {
+                        options: [
+                            EnumOption {
+                                name: "Sunrise",
+                                value: Object {
+                                    "id": Number(1606),
+                                    "paramId": Number(1681),
+                                },
+                                extras: {},
+                            },
+                        ],
+                    },
+                ),
+                alarm_type: None,
+                event_state: None,
+            },
+        ],
+    },
+}

@@ -89,12 +89,10 @@ configuration:
       global broadcast address 255.255.255.255. To be honest, if
       multicast-UDP doesn't work, this isn't likely to work any
       better.
-
-
-
-
-
-
-
-
-
+  skip_groups:
+    name: Skip Govee device groups
+    description: >-
+      Ignore the device groups (GeneralGroup, SameModeGroup) that the
+      Govee Platform API reports alongside your real devices. Enable
+      this if a group is causing problems; the individual devices
+      are unaffected.

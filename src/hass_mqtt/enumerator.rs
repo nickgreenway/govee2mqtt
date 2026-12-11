@@ -16,6 +16,8 @@ use crate::service::hass::{availability_topic, oneclick_topic, purge_cache_topic
 use crate::service::state::StateHandle;
 use crate::version_info::govee_version;
 use anyhow::Context;
+use std::future::Future;
+use std::pin::Pin;
 
 use uuid::Uuid;
 
@@ -27,13 +29,47 @@ pub async fn enumerate_all_entites(state: &StateHandle) -> anyhow::Result<Entity
 
     let devices = state.devices().await;
 
-    for d in &devices {
-        enumerate_entities_for_device(d, state, &mut entities)
-            .await
-            .with_context(|| format!("Config::for_device({d})"))?;
-    }
+    enumerate_devices_non_fatal(&devices, &mut entities, |d, entities| {
+        let state = state.clone();
+        Box::pin(async move { enumerate_entities_for_device(d, &state, entities).await })
+    })
+    .await;
 
     Ok(entities)
+}
+
+/// Enumerate the entities for each device in turn.
+/// A device that fails to enumerate is logged and skipped so that
+/// one bad device cannot prevent the others from being registered.
+/// Returns the number of devices that were skipped.
+async fn enumerate_devices_non_fatal<F>(
+    devices: &[ServiceDevice],
+    entities: &mut EntityList,
+    mut enumerate: F,
+) -> usize
+where
+    F: for<'a> FnMut(
+        &'a ServiceDevice,
+        &'a mut EntityList,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>>,
+{
+    let mut skipped = 0;
+
+    for d in devices {
+        let mut device_entities = EntityList::new();
+        match enumerate(d, &mut device_entities)
+            .await
+            .with_context(|| format!("Config::for_device({d})"))
+        {
+            Ok(()) => entities.extend(device_entities),
+            Err(err) => {
+                log::error!("Skipping {d}; it will not be registered with hass: {err:#}");
+                skipped += 1;
+            }
+        }
+    }
+
+    skipped
 }
 
 async fn enumerate_global_entities(
@@ -216,4 +252,41 @@ pub async fn enumerate_entities_for_device(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[tokio::test]
+    async fn one_bad_device_does_not_block_the_others() {
+        let devices = vec![
+            ServiceDevice::new("H7021", "AA:BB:CC:DD:EE:FF:00:01"),
+            ServiceDevice::new("GeneralGroup", "7200082"),
+            ServiceDevice::new("H6159", "AA:BB:CC:DD:EE:FF:00:02"),
+        ];
+        let mut entities = EntityList::new();
+        let mut visited = vec![];
+
+        let skipped = enumerate_devices_non_fatal(&devices, &mut entities, |d, entities| {
+            visited.push(d.sku.to_string());
+            Box::pin(async move {
+                // Entities added before the failure must not be registered
+                entities.add(GlobalFixedDiagnostic::new("Status", d.sku.to_string()));
+                if d.sku == "GeneralGroup" {
+                    anyhow::bail!(
+                        "list_scene_names: get_scene_caps: failed with \
+                        code 400 Bad Request scene not supported"
+                    );
+                }
+                entities.add(GlobalFixedDiagnostic::new("Version", d.sku.to_string()));
+                Ok(())
+            })
+        })
+        .await;
+
+        assert_eq!(visited, vec!["H7021", "GeneralGroup", "H6159"]);
+        assert_eq!(skipped, 1);
+        assert_eq!(entities.len(), 4);
+    }
 }

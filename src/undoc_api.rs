@@ -183,6 +183,7 @@ impl GoveeUndocumentedApi {
                 #[allow(non_snake_case, dead_code)]
                 struct Response {
                     data: IotKey,
+                    #[serde(default, deserialize_with = "crate::platform_api::null_as_default")]
                     message: String,
                     status: u64,
                 }
@@ -227,6 +228,7 @@ impl GoveeUndocumentedApi {
         #[allow(non_snake_case, dead_code)]
         struct Response {
             client: LoginAccountResponse,
+            #[serde(default, deserialize_with = "crate::platform_api::null_as_default")]
             message: String,
             status: u64,
         }
@@ -314,6 +316,7 @@ impl GoveeUndocumentedApi {
                 #[allow(non_snake_case, dead_code)]
                 struct Response {
                     data: ResponseData,
+                    #[serde(default, deserialize_with = "crate::platform_api::null_as_default")]
                     message: String,
                     status: u64,
                 }
@@ -510,6 +513,7 @@ pub struct IotKey {
 #[cfg_attr(debug_assertions, serde(deny_unknown_fields))]
 pub struct LightEffectLibraryResponse {
     pub data: LightEffectLibraryCategoryList,
+    #[serde(default, deserialize_with = "crate::platform_api::null_as_default")]
     pub message: String,
     pub status: u32,
 }
@@ -574,6 +578,7 @@ pub struct LightEffectEntry {
 #[cfg_attr(debug_assertions, serde(deny_unknown_fields))]
 pub struct OneClickResponse {
     pub data: OneClickComponentList,
+    #[serde(default, deserialize_with = "crate::platform_api::null_as_default")]
     pub message: String,
     pub status: u32,
 }
@@ -736,6 +741,7 @@ pub struct LoginAccountResponse {
 pub struct DevicesResponse {
     pub devices: Vec<DeviceEntry>,
     pub groups: Vec<GroupEntry>,
+    #[serde(default, deserialize_with = "crate::platform_api::null_as_default")]
     pub message: String,
     pub status: u16,
 }
