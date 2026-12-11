@@ -44,6 +44,10 @@ impl EntityList {
         self.entities.push(Arc::new(e));
     }
 
+    pub fn extend(&mut self, other: EntityList) {
+        self.entities.extend(other.entities);
+    }
+
     pub fn len(&self) -> usize {
         self.entities.len()
     }
@@ -66,9 +70,15 @@ impl EntityList {
 
     pub async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
         for e in &self.entities {
-            e.notify_state(client)
+            // One entity failing to report its state must not prevent
+            // the others from reporting theirs
+            if let Err(err) = e
+                .notify_state(client)
                 .await
-                .context("EntityList::notify_state")?;
+                .context("EntityList::notify_state")
+            {
+                log::error!("{err:#}");
+            }
         }
         Ok(())
     }

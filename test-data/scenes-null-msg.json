@@ -1,0 +1,1 @@
+{"requestId":"uuid","msg":null,"payload":{"sku":"GeneralGroup","device":"36671944","capabilities":[{"type":"devices.capabilities.dynamic_scene","instance":"lightScene","parameters":{"dataType":"ENUM","options":[{"name":"Sunrise","value":{"paramId":1681,"id":1606}}]}}]}}

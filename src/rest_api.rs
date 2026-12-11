@@ -180,6 +180,7 @@ impl RestApiClient {
 #[cfg_attr(debug_assertions, serde(deny_unknown_fields))]
 struct GetDevicesResponse {
     code: u32,
+    #[serde(default, deserialize_with = "crate::platform_api::null_as_default")]
     message: String,
     data: GetDevicesDeviceList,
 }

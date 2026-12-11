@@ -109,7 +109,9 @@ async fn periodic_state_poll(state: StateHandle) -> anyhow::Result<()> {
 async fn enumerate_devices_via_platform_api(
     state: StateHandle,
     client: Option<GoveeApiClient>,
+    skip_groups: bool,
 ) -> anyhow::Result<()> {
+    let initial = client.is_some();
     let client = match client {
         Some(client) => client,
         None => match state.get_platform_client().await {
@@ -120,6 +122,17 @@ async fn enumerate_devices_via_platform_api(
 
     log::info!("Querying platform API for device list");
     for info in client.get_devices().await? {
+        if skip_groups && info.is_group() {
+            if initial {
+                log::warn!(
+                    "Skipping group {name} ({id} {sku}) because skip_groups is enabled",
+                    name = info.device_name,
+                    id = info.device,
+                    sku = info.sku
+                );
+            }
+            continue;
+        }
         let mut device = state.device_mut(&info.sku, &info.device).await;
         device.set_http_device_info(info);
     }
@@ -178,8 +191,10 @@ impl ServeCommand {
         // their names.
 
         if let Ok(client) = args.api_args.api_client() {
+            let skip_groups = args.api_args.skip_groups()?;
             if let Err(err) =
-                enumerate_devices_via_platform_api(state.clone(), Some(client.clone())).await
+                enumerate_devices_via_platform_api(state.clone(), Some(client.clone()), skip_groups)
+                    .await
             {
                 anyhow::bail!(
                     "Error during initial platform API discovery: {err:#}\n{ISSUE_76_EXPLANATION}"
@@ -195,7 +210,8 @@ impl ServeCommand {
             tokio::spawn(async move {
                 loop {
                     sleep(Duration::from_secs(600)).await;
-                    if let Err(err) = enumerate_devices_via_platform_api(state.clone(), None).await
+                    if let Err(err) =
+                        enumerate_devices_via_platform_api(state.clone(), None, skip_groups).await
                     {
                         log::error!("Error during periodic platform API discovery: {err:#}");
                     }

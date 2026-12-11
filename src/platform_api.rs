@@ -33,6 +33,13 @@ pub struct GoveeApiArguments {
     /// the GOVEE_API_KEY environment variable.
     #[arg(long, global = true)]
     pub api_key: Option<String>,
+
+    /// Ignore the device groups (sku GeneralGroup, SameModeGroup and
+    /// similar) that the Govee Platform API reports alongside the real
+    /// devices. You may also set this via the GOVEE_SKIP_GROUPS
+    /// environment variable.
+    #[arg(long, global = true)]
+    pub skip_groups: bool,
 }
 
 impl GoveeApiArguments {
@@ -41,6 +48,13 @@ impl GoveeApiArguments {
             Some(key) => Ok(Some(key.to_string())),
             None => opt_env_var("GOVEE_API_KEY"),
         }
+    }
+
+    pub fn skip_groups(&self) -> anyhow::Result<bool> {
+        if self.skip_groups {
+            return Ok(true);
+        }
+        Ok(opt_env_var("GOVEE_SKIP_GROUPS")?.unwrap_or(false))
     }
 
     pub fn api_key(&self) -> anyhow::Result<String> {
@@ -175,11 +189,11 @@ impl GoveeApiClient {
                     },
                 };
 
-                let resp: GetDeviceScenesResponse = self
+                let resp = self
                     .request_with_json_response(Method::POST, url, &request)
-                    .await?;
+                    .await;
 
-                Ok(CacheComputeResult::Value(resp.payload.capabilities))
+                Ok(CacheComputeResult::Value(scene_caps_from_response(resp)?))
             },
         )
         .await
@@ -213,11 +227,11 @@ impl GoveeApiClient {
                     },
                 };
 
-                let resp: GetDeviceScenesResponse = self
+                let resp = self
                     .request_with_json_response(Method::POST, url, &request)
-                    .await?;
+                    .await;
 
-                Ok(CacheComputeResult::Value(resp.payload.capabilities))
+                Ok(CacheComputeResult::Value(scene_caps_from_response(resp)?))
             },
         )
         .await
@@ -536,13 +550,47 @@ impl GoveeApiClient {
     }
 }
 
+/// Govee sometimes sends `null` for (or omits) fields like `msg`.
+/// Treat that the same as the default value (eg: an empty string).
+pub fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// Govee answers "scene not supported" (code 400) for devices and
+/// groups that have no scenes.
+fn is_scene_not_supported(err: &anyhow::Error) -> bool {
+    format!("{err:#}")
+        .to_ascii_lowercase()
+        .contains("scene not supported")
+}
+
+/// Extract the scene capabilities from a scene list response,
+/// mapping "scene not supported" to an empty list.
+fn scene_caps_from_response(
+    resp: anyhow::Result<GetDeviceScenesResponse>,
+) -> anyhow::Result<Vec<DeviceCapability>> {
+    match resp {
+        Ok(resp) => Ok(resp.payload.capabilities),
+        Err(err) if is_scene_not_supported(&err) => {
+            log::debug!("treating as no scenes: {err:#}");
+            Ok(vec![])
+        }
+        Err(err) => Err(err),
+    }
+}
+
 #[derive(Deserialize, Serialize, Debug)]
 #[cfg_attr(debug_assertions, serde(deny_unknown_fields))]
 struct GetDeviceScenesResponse {
     #[serde(rename = "requestId")]
     pub request_id: String,
+    #[serde(default)]
     pub code: u32,
-    #[serde(rename = "msg")]
+    #[serde(rename = "msg", default, deserialize_with = "null_as_default")]
     pub message: String,
     pub payload: GetDeviceScenesResponsePayload,
 }
@@ -595,8 +643,9 @@ struct ControlDeviceCapability {
 struct ControlDeviceResponse {
     #[serde(rename = "requestId")]
     pub request_id: String,
+    #[serde(default)]
     pub code: u32,
-    #[serde(rename = "msg")]
+    #[serde(rename = "msg", default, deserialize_with = "null_as_default")]
     pub message: String,
 
     pub capability: ControlDeviceResponseCapability,
@@ -630,8 +679,9 @@ struct GetDeviceStateRequestPayload {
 struct GetDeviceStateResponse {
     #[serde(rename = "requestId")]
     pub request_id: String,
+    #[serde(default)]
     pub code: u32,
-    #[serde(rename = "msg")]
+    #[serde(rename = "msg", default, deserialize_with = "null_as_default")]
     pub message: String,
     pub payload: HttpDeviceState,
 }
@@ -666,6 +716,7 @@ pub struct DeviceCapabilityState {
 #[cfg_attr(debug_assertions, serde(deny_unknown_fields))]
 struct GetDevicesResponse {
     pub code: u32,
+    #[serde(default, deserialize_with = "null_as_default")]
     pub message: String,
     pub data: Vec<HttpDeviceInfo>,
 }
@@ -695,6 +746,13 @@ impl HttpDeviceInfo {
 
     pub fn supports_brightness(&self) -> bool {
         self.capability_by_instance("brightness").is_some()
+    }
+
+    /// Returns true if this entry is a group of devices defined in the
+    /// Govee app (eg: sku GeneralGroup or SameModeGroup) rather than
+    /// a physical device.
+    pub fn is_group(&self) -> bool {
+        self.sku.ends_with("Group")
     }
 
     pub fn supports_dynamic_scenes(&self) -> bool {
@@ -981,7 +1039,7 @@ pub fn from_json<T: serde::de::DeserializeOwned, S: AsRef<[u8]>>(text: S) -> any
 
 #[derive(Deserialize, Debug)]
 struct EmbeddedRequestStatus {
-    #[serde(alias = "msg")]
+    #[serde(alias = "msg", default, deserialize_with = "null_as_default")]
     message: String,
     #[serde(alias = "code")]
     status: u16,
@@ -1010,14 +1068,21 @@ pub async fn json_body<T: serde::de::DeserializeOwned>(
         .await
         .with_context(|| format!("read {url} response body"))?;
 
-    if let Ok(status) = from_json::<EmbeddedRequestStatus, _>(&data) {
+    parse_json_body(&url, &data)
+}
+
+fn parse_json_body<T: serde::de::DeserializeOwned>(
+    url: &dyn std::fmt::Display,
+    data: &[u8],
+) -> anyhow::Result<T> {
+    if let Ok(status) = from_json::<EmbeddedRequestStatus, _>(data) {
         if status.status != reqwest::StatusCode::OK.as_u16() {
             if let Ok(code) = reqwest::StatusCode::from_u16(status.status) {
                 return Err(HttpRequestFailed {
                     status: code,
                     content: format!(
                         "Request to {url} failed with code {code} {message}. Full response: {}",
-                        String::from_utf8_lossy(&data),
+                        String::from_utf8_lossy(data),
                         message = status.message
                     ),
                 })
@@ -1026,14 +1091,14 @@ pub async fn json_body<T: serde::de::DeserializeOwned>(
 
             anyhow::bail!(
                 "Request to {url} failed with status={status} {message}. Full response was: {}",
-                String::from_utf8_lossy(&data),
+                String::from_utf8_lossy(data),
                 status = status.status,
                 message = status.message,
             );
         }
     }
 
-    from_json(&data).with_context(|| format!("parsing {url} response"))
+    from_json(data).with_context(|| format!("parsing {url} response"))
 }
 
 pub async fn http_response_body<R: serde::de::DeserializeOwned>(
@@ -1116,6 +1181,62 @@ mod test {
     fn get_device_scenes() {
         let resp: GetDeviceScenesResponse = from_json(&SCENE_LIST).unwrap();
         k9::assert_matches_snapshot!(format!("{resp:#?}"));
+    }
+
+    #[test]
+    fn get_device_scenes_null_msg() {
+        // Govee has been observed to send `"msg": null` with no `code`
+        let resp: GetDeviceScenesResponse =
+            from_json(include_str!("../test-data/scenes-null-msg.json")).unwrap();
+        k9::assert_matches_snapshot!(format!("{resp:#?}"));
+    }
+
+    #[test]
+    fn null_msg_in_other_responses() {
+        let resp: GetDeviceStateResponse = from_json(
+            r#"{"requestId":"uuid","msg":null,"code":200,
+                "payload":{"sku":"H7021","device":"AA:BB","capabilities":[]}}"#,
+        )
+        .unwrap();
+        assert_eq!(resp.message, "");
+
+        let status: EmbeddedRequestStatus = from_json(r#"{"msg":null,"code":400}"#).unwrap();
+        assert_eq!(status.message, "");
+        assert_eq!(status.status, 400);
+    }
+
+    #[test]
+    fn scene_not_supported_is_empty_list() {
+        let url = "https://openapi.api.govee.com/router/api/v1/device/scenes";
+        let resp = parse_json_body::<GetDeviceScenesResponse>(
+            &url,
+            include_bytes!("../test-data/scenes-not-supported.json"),
+        );
+        assert!(resp.is_err(), "the raw response is still an error");
+        let caps = scene_caps_from_response(resp).unwrap();
+        assert!(caps.is_empty());
+    }
+
+    #[test]
+    fn other_scene_errors_are_preserved() {
+        let url = "https://openapi.api.govee.com/router/api/v1/device/scenes";
+        let resp = parse_json_body::<GetDeviceScenesResponse>(
+            &url,
+            br#"{"requestId":"uuid","msg":"too many requests","code":429}"#,
+        );
+        assert!(scene_caps_from_response(resp).is_err());
+    }
+
+    #[test]
+    fn group_detection() {
+        let devices: GetDevicesResponse = from_json(LIST_DEVICES_EXAMPLE).unwrap();
+        assert!(devices.data.iter().all(|d| !d.is_group()));
+
+        let mut group = devices.data[0].clone();
+        for sku in ["GeneralGroup", "SameModeGroup"] {
+            group.sku = sku.to_string();
+            assert!(group.is_group());
+        }
     }
 
     const GET_DEVICE_STATE_EXAMPLE: &str = include_str!("../test-data/get_device_state.json");
